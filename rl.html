@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Teaching an agent to spot AI hallucinations</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b2430; --soft:#566173; --line:#d8dde5; --grid:#e6e9ee; --accent:#1f5fbf; --series:#257de0;
+    --ok:#17693a; --ok-bg:#d9f2e2; --bad:#a3201d; --bad-bg:#fbdcda; --unk:#4b5563; --unk-bg:#e2e6ec; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12161c; --card:#191919; --ink:#e8ecf2; --soft:#a3aebd; --line:#343d4a; --grid:#2c323b; --accent:#85b4ff; --series:#338ced;
+    --ok:#8fe0ae; --ok-bg:#173d28; --bad:#ffaca8; --bad-bg:#55201f; --unk:#c5ccd7; --unk-bg:#343c48; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:900px; margin:0 auto; padding:28px 18px 60px; }
+  h1 { font-size:1.6rem; line-height:1.25; margin:0 0 6px; } h2 { font-size:1.12rem; margin:30px 0 8px; }
+  p { margin:0 0 12px; } .soft { color:var(--soft); font-size:.92rem; } a { color:var(--accent); }
+  button { font:inherit; border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; padding:9px 16px; cursor:pointer; }
+  button.go { background:var(--accent); border-color:var(--accent); color:var(--bg); font-weight:600; }
+  button:disabled { opacity:.55; cursor:default; } :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:10px 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .scroll { overflow-x:auto; } table { border-collapse:collapse; width:100%; font-size:.94rem; }
+  th, td { text-align:left; padding:7px 10px 7px 0; border-bottom:1px solid var(--line); vertical-align:top; overflow-wrap:break-word; }
+  th { color:var(--soft); font-weight:600; } td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; } td.n { white-space:nowrap; }
+  th:first-child, td:first-child { min-width:150px; overflow-wrap:anywhere; } td:nth-child(3):not(.n) { min-width:90px; }
+  tr.agent td { font-weight:700; }
+  .tag { display:inline-block; font-size:.85rem; font-weight:600; border-radius:5px; padding:1px 8px; white-space:nowrap; }
+  .ok { background:var(--ok-bg); color:var(--ok); } .bad { background:var(--bad-bg); color:var(--bad); } .unk { background:var(--unk-bg); color:var(--unk); }
+  #plot { position:relative; } #plot svg { display:block; width:100%; } #plot text { fill:var(--soft); font-size:12px; }
+  #tip { position:absolute; pointer-events:none; background:var(--ink); color:var(--bg); border-radius:6px; padding:4px 9px; font-size:.85rem; white-space:nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <p class="soft"><a href="index.html">Hallucination checker</a> · Learning agent</p>
+  <h1>Teaching an agent to spot AI hallucinations</h1>
+  <p>Checking every claim an AI makes takes too long. This agent gets 10 claims but only 3 lookups. It learns by trial and error (reinforcement learning) which claims to trust, which to flag as fake, and which to look up.</p>
+  <div class="card scroll"><table>
+    <tr><th>What the agent does</th><th class="n">Points</th></tr>
+    <tr><td>Trusts a real claim, or flags a fake one</td><td class="n">+1</td></tr>
+    <tr><td>Looks a claim up (always gets it right, but costs a lookup)</td><td class="n">+0.75</td></tr>
+    <tr><td>Flags a real claim as fake</td><td class="n">−2</td></tr>
+    <tr><td>Trusts a fake claim</td><td class="n">−5</td></tr>
+  </table></div>
+  <div class="row"><button class="go" id="train">Train the agent</button><span id="status" role="status" class="soft">Not trained yet. Training runs on your computer.</span></div>
+
+  <h2>Score while learning</h2>
+  <p class="soft">Average points per round on test claims the agent never trains on.</p>
+  <div class="card" id="plot"></div>
+
+  <h2>Compared with other strategies</h2>
+  <p class="soft">Every strategy plays the same 5,000 rounds of test claims. 30% of claims are fake.</p>
+  <div class="card scroll"><table id="compare"></table></div>
+
+  <h2>Watch it play one round</h2>
+  <div class="row"><button id="deal">Deal 10 test claims</button><span id="score" class="soft"></span></div>
+  <div class="card scroll" id="roundbox" hidden><table id="round"></table></div>
+
+  <h2>What to keep in mind</h2>
+  <p>The real claims come from npm and NVD, a US government database of security flaws. The fake ones were made by a script, so real AI mistakes may look different. The agent only sees simple clues, so it still trusts many fakes. Don’t use it to decide what is safe to install. The rule-based <a href="index.html">checker</a> looks up every claim it finds.</p>
+
+  <p class="soft">This product uses the NVD API but is not endorsed or certified by the NVD. The fake claims were made by a script and do not come from NVD or npm.</p>
+</main>
+<script src="rl-data.js"></script>
+<script src="rl.js"></script>
+<script src="rl-page.js"></script>
+</body>
+</html>
