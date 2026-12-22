@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds ../rl-data.js: real and fake claims for the reinforcement learning agent.
+"""Builds data/claims.json: real and fake claims for the reinforcement learning agent.
 
 Real claims: package names from npm's search, and CVE scores from NVD.
 One-word names are left out: no fake is one word, so they would give the answer away.
@@ -7,7 +7,7 @@ Fake claims: made by this script. Package names are words from different real na
 joined together, and kept as "fake" only if npm says the name does not exist.
 CVE scores are swapped for another CVE's score in a different severity band.
 Training and test claims come from separate names and separate months.
-Only needs Python 3 and curl.   Run: python3 tools/collect_data.py
+Only needs Python 3 and curl.   Run: python3 collect_data.py
 """
 import json, os, random, re, subprocess, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -101,12 +101,13 @@ def main():
                   'already real', state.count(True), 'unclear (dropped)', state.count(None), '| cve claims', len(cve))
             data[key] = ([{'k': 'pkg', 'n': n, 'fake': 0} for n in real] +
                          [{'k': 'pkg', 'n': n, 'fake': 1} for n, s in zip(tries, state) if s is False] + cve)
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'rl-data.js')
-    with open(path, 'w') as f:
-        f.write('// Made by tools/collect_data.py. Claims with "fake":1 are FALSE ON PURPOSE. Do not reuse them as facts.\n')
-        f.write('// Real claims: NVD API and npm public registry. Fake claims were made by the script, not by NVD or npm.\n'
-                '// This product uses the NVD API but is not endorsed or certified by the NVD.\n')
-        f.write('var RL_DATA = {\n' + ',\n'.join('%s: [\n%s\n]' % (k, ',\n'.join(json.dumps(c) for c in v)) for k, v in data.items()) + '\n};\n')
+    note = ('Claims with "fake": 1 are FALSE ON PURPOSE, made by collect_data.py. Do not reuse them as facts. '
+            'Real claims: NVD API and npm public registry. '
+            'This product uses the NVD API but is not endorsed or certified by the NVD.')
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'claims.json')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('{\n"note": %s,\n' % json.dumps(note))
+        f.write(',\n'.join('"%s": [\n%s\n]' % (k, ',\n'.join(json.dumps(c) for c in v)) for k, v in data.items()) + '\n}\n')
 
 
 if __name__ == '__main__':

@@ -6,12 +6,22 @@ AI chatbots can "hallucinate": state false things confidently. In security that 
 
 There are two parts:
 
-1. **Learning agent** (`rl.html`): learns by trial and error which AI claims are worth checking when there isn't time to check them all.
-2. **Checker** (`index.html`): paste in AI-written text and it looks up every CVE ID and package name it finds. It uses fixed rules and no learning.
+1. **Learning agent**: learns by trial and error which AI claims are worth checking when there isn't time to check them all.
+2. **Checker**: paste in AI-written text and it looks up every CVE ID and package name it finds. It uses fixed rules and no learning.
+
+It is written entirely in Python and uses only the standard library, so there is nothing to `pip install`.
+
+## How to run it
+
+```bash
+python3 app.py
+```
+
+This opens the pages in your browser. Press Control+C in the terminal to stop. You need Python 3.8 or newer. The checker also needs `curl`, which macOS and Windows 10 or later already include, and an internet connection.
 
 ## Part 1: the learning agent
 
-Double-click `rl.html` and press **Train the agent**. It takes a few seconds and works offline.
+Press **Train the agent**. It takes about 10 seconds and works offline. The code is in `agent.py`.
 
 In each round the agent gets 10 claims but only 3 lookups. A claim is either "this npm package exists" or "this CVE has this score".
 
@@ -32,39 +42,29 @@ The clue is the number of words in a package name, or a CVE's flaw type and clai
 
 ### Results on test claims
 
-Average of 10 trained agents over 20,000 rounds, with 30% of claims fake. The highest possible score is 10.
+Average of 10 trained agents over 10,000 rounds, with 30% of claims fake. The highest possible score is 10.
 
 | Strategy | Points per round | Fakes trusted | Real ones flagged |
 |---|---|---|---|
-| Plan calculated from the training odds | −0.07 | 36% | 14% |
-| **Q-learning agent** | **−0.27** | **32%** | **18%** |
-| Look up the first 3, then guess from clues | −0.97 | 37% | 17% |
+| Plan calculated from the training odds | −0.02 | 36% | 13% |
+| **Q-learning agent** | **−0.24** | **31%** | **19%** |
+| Look up the first 3, then guess from clues | −0.93 | 36% | 17% |
 | Look up the first 3, trust the rest | −3.33 | 70% | 0% |
-| Random choices | −5.10 | 37% | 37% |
-| Trust everything (same as before training) | −7.94 | 100% | 0% |
+| Random choices | −5.28 | 38% | 37% |
+| Trust everything (same as before training) | −8.02 | 100% | 0% |
 
 What this shows:
 
 - The agent learned a real strategy. It beats every simple one here and gets close to a plan that was told the odds in advance.
 - It is **not a reliable detector**. It still trusts about a third of the fakes, because the clues are weak.
-- It depends on how common fakes are. With only 10% fakes, "look up the first 3, trust the rest" wins (5.04 against 2.78), because the agent was trained to be more suspicious.
+- It depends on how common fakes are. With only 10% fakes, "look up the first 3, trust the rest" wins (5.03 against 2.64), because the agent was trained to be more suspicious.
 - The fakes come from a script, not a chatbot. Results on real AI mistakes are unknown.
 
 An earlier version trained on one month of CVEs did worse on new data, so training now uses four months and a new test month.
 
-To repeat the test, run `node tests/rl_eval.js`. To collect fresh data, run `python3 tools/collect_data.py`, which takes about a minute.
+To repeat the test, run `python3 train.py`. To collect fresh data, run `python3 collect_data.py`, which takes about a minute.
 
 ## Part 2: the checker
-
-### How to run it
-
-Double-click `index.html`. There is nothing to install, but you need an internet connection.
-
-If your browser blocks local files, run this in the folder and open http://localhost:8000:
-
-```bash
-python3 -m http.server 8000 --bind 127.0.0.1
-```
 
 ### What it checks
 
@@ -85,8 +85,9 @@ Each claim gets one of four results, with a reason and a link:
 
 ### Privacy and safety
 
-- Your text stays in your browser. Only the CVE IDs and package names found in it are sent out. That includes the names of any private packages in the text.
-- The browser is told to block connections to anywhere except the four sources.
+- Your text stays on your computer. Only the CVE IDs and package names found in it are sent out. That includes the names of any private packages in the text.
+- The app only accepts connections from your own computer, and refuses requests sent by other websites.
+- The pages contain no JavaScript, and the browser is told not to run any.
 - Pasted text and answers from the sources are shown as plain text. Nothing in them is run or installed.
 
 ### Test results
@@ -109,7 +110,7 @@ The misses in the held-out set:
 
 The test set is small, and the same author wrote it and the checker. Expect worse results on real chatbot text. While trying messier text I found and fixed one false alarm (it read the version in a `CVSS:3.1/...` code as a score) and one miss (package lists written as "a, b, and c"). There are probably more.
 
-To run the tests, open `tests/test.html`. It takes about a minute because NVD limits how fast you can ask.
+To run the tests, use `python3 tests/test_checker.py`. It can take up to a minute because NVD limits how fast you can ask.
 
 ### Limits
 
@@ -123,15 +124,15 @@ To run the tests, open `tests/test.html`. It takes about a minute because NVD li
 
 ## Files
 
-- `index.html`, `page.js`: the page
-- `rl.html`, `rl-page.js`: the learning agent's page
-- `rl.js`: the agent, the game and the other strategies
-- `rl-data.js`: real and fake claims (the fakes are false on purpose)
-- `tools/collect_data.py`: collects the data
-- `checker.js`: finds claims and looks them up
-- `lists.js`: built-in modules, and import names that differ from package names
-- `examples.js`: the example texts
-- `tests/`: checker cases and test page, plus the agent's evaluation
+- `app.py`: the pages, start here to run it
+- `agent.py`: the game, the Q-learning agent and the other strategies
+- `train.py`: trains 10 agents and prints the results
+- `checker.py`: finds claims and looks them up
+- `lists.py`: built-in modules, and import names that differ from package names
+- `examples.py`: the example texts
+- `collect_data.py`: collects real claims and makes fake ones
+- `data/claims.json`: the claims (the fakes are false on purpose)
+- `tests/`: the checker's labeled cases and tests
 
 ## Data sources and credit
 
@@ -139,4 +140,4 @@ To run the tests, open `tests/test.html`. It takes about a minute because NVD li
 - **CVE Program**: CVE records are used under the [CVE terms of use](https://www.cve.org/Legal/TermsOfUse). CVE is a trademark of The MITRE Corporation. Copies of CVE content must keep MITRE's copyright designation and license.
 - **npm**: public package names, read through npm's public API as its [terms](https://docs.npmjs.com/policies/open-source-terms) allow.
 - **PyPI**: used only for live lookups of single package names.
-- The fake claims were made by `tools/collect_data.py`. They do not come from any of these sources and must not be presented as their data.
+- The fake claims were made by `collect_data.py`. They do not come from any of these sources and must not be presented as their data.

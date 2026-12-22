@@ -1,8 +1,6 @@
-// Made by tools/collect_data.py. Claims with "fake":1 are FALSE ON PURPOSE. Do not reuse them as facts.
-// Real claims: NVD API and npm public registry. Fake claims were made by the script, not by NVD or npm.
-// This product uses the NVD API but is not endorsed or certified by the NVD.
-var RL_DATA = {
-train: [
+{
+"note": "Claims with \"fake\": 1 are FALSE ON PURPOSE, made by collect_data.py. Do not reuse them as facts. Real claims: NVD API and npm public registry. This product uses the NVD API but is not endorsed or certified by the NVD.",
+"train": [
 {"k": "pkg", "n": "test-exclude", "fake": 0},
 {"k": "pkg", "n": "react-aria", "fake": 0},
 {"k": "pkg", "n": "eslint-plugin-risxss-flat", "fake": 0},
@@ -5316,7 +5314,7 @@ train: [
 {"k": "cve", "n": "CVE-2024-11940", "flaw": "web", "score": 8.8, "fake": 1, "true": 6.4},
 {"k": "cve", "n": "CVE-2024-46905", "flaw": "inject", "score": 9.8, "fake": 1, "true": 8.8}
 ],
-test: [
+"test": [
 {"k": "pkg", "n": "typestub-ipfs-only-hash", "fake": 0},
 {"k": "pkg", "n": "simple-token-bucket", "fake": 0},
 {"k": "pkg", "n": "sandbox-cli-detector", "fake": 0},
@@ -7323,4 +7321,4 @@ test: [
 {"k": "cve", "n": "CVE-2025-4649", "flaw": "other", "score": 9.8, "fake": 1, "true": 4.9},
 {"k": "cve", "n": "CVE-2025-4325", "flaw": "web", "score": 7.8, "fake": 1, "true": 2.4}
 ]
-};
+}
