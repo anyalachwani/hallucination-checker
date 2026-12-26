@@ -4,15 +4,20 @@
 Uses only Python's standard library. The pages contain no JavaScript.
 """
 import argparse
+import json
 import random
+import re
+import sqlite3
 import threading
 import webbrowser
+from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import agent as rl
 import checker
+from database import DEFAULT_FILE, PAGE_SIZE, Database
 from examples import EXAMPLES
 
 MAX_TEXT = 50000
@@ -27,7 +32,7 @@ STYLE = '''
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif; }
 main { max-width:900px; margin:0 auto; padding:24px 18px 60px; }
-nav { display:flex; gap:18px; margin-bottom:18px; } nav a[aria-current] { color:var(--ink); font-weight:600; text-decoration:none; }
+nav { display:flex; flex-wrap:wrap; gap:6px 18px; margin-bottom:18px; } nav a[aria-current] { color:var(--ink); font-weight:600; text-decoration:none; }
 h1 { font-size:1.6rem; line-height:1.25; margin:0 0 6px; } h2 { font-size:1.12rem; margin:30px 0 8px; }
 p { margin:0 0 12px; } .soft { color:var(--soft); font-size:.92rem; } a { color:var(--accent); }
 label { font-weight:600; display:block; margin:18px 0 6px; }
@@ -52,6 +57,11 @@ th:first-child, td:first-child { min-width:150px; overflow-wrap:anywhere; } tr.a
 .marked a { border-radius:3px; padding:1px 3px; text-decoration:none; }
 .marked a.bad, .marked a.miss { text-decoration:underline wavy; text-underline-offset:3px; }
 .marked a.unk { text-decoration:underline dotted; text-underline-offset:3px; }
+input[type=search] { font:inherit; flex:1; min-width:180px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; }
+label.save { font-weight:400; margin:0; } button.small { padding:2px 10px; font-size:.88rem; } button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); font-weight:600; }
+button.danger { color:var(--bad); border-color:var(--bad); } details { margin-top:24px; } summary { cursor:pointer; color:var(--soft); }
+.tight { margin:4px 0 0; } .tiles { display:flex; flex-wrap:wrap; gap:10px; } .tiles .card { flex:1; min-width:150px; } .tile { font-size:1.9rem; font-weight:600; line-height:1.2; }
+td.bar { width:60%; vertical-align:middle; } td.bar span { display:block; height:12px; border-radius:0 4px 4px 0; background:var(--series); }
 svg { display:block; width:100%; min-width:540px; height:auto; } svg text { fill:var(--soft); font-size:12px; }
 '''
 
@@ -60,9 +70,9 @@ def page(title, current, body, refresh=False):
     def link(href, name):
         return '<a href="%s"%s>%s</a>' % (href, ' aria-current="page"' if href == current else '', name)
     return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-            '%s<title>%s</title><style>%s</style></head><body><main><nav>%s%s</nav>%s<p class="soft">%s</p></main></body></html>') % (
+            '%s<title>%s</title><style>%s</style></head><body><main><nav>%s</nav>%s<p class="soft">%s</p></main></body></html>') % (
         '<meta http-equiv="refresh" content="1">' if refresh else '', escape(title), STYLE,
-        link('/', 'Learning agent'), link('/checker', 'Checker'), body, NVD_NOTICE)
+        ''.join(link(*x) for x in (('/', 'Learning agent'), ('/checker', 'Checker'), ('/history', 'Saved checks'), ('/stats', 'Stats'))), body, NVD_NOTICE)
 
 
 def number(x, digits=2):
@@ -74,7 +84,8 @@ def number(x, digits=2):
 class Lab:
     """The agent being trained, and what is needed to draw its page."""
 
-    def __init__(self):
+    def __init__(self, db):
+        self.db = db
         self.train_claims, test = rl.load_claims()
         self.rounds = rl.make_rounds(test, 5000)
         self.quick_rounds = self.rounds[:1000]   # for the chart
@@ -108,6 +119,7 @@ class Lab:
                 self.agent.train(5000)
                 self.measure()
             self.result = rl.evaluate(self.agent.choose, self.rounds)
+            self.db.save_run(self.result)
         finally:
             self.training = False
 
@@ -225,6 +237,15 @@ def marked_text(text, claims):
     return ''.join(out) + escape(text[pos:])
 
 
+def rating_buttons(c):
+    """Only saved claims have an id, so only those can be rated. Pressing the chosen one again clears it."""
+    out = ''
+    for value, label in (('right', 'Right'), ('wrong', 'Wrong')):
+        on = c['rating'] == value
+        out += '<button class="small" name="rating" value="%s" aria-pressed="%s">%s</button>' % ('' if on else value, str(on).lower(), label)
+    return '<form method="post" action="/claims/%d/rate" class="row tight"><span class="soft">Was the checker right?</span>%s</form>' % (c['id'], out)
+
+
 def results(text, claims):
     count = {v: sum(c['verdict'] == v for c in claims) for v in ORDER}
     bad, unsure, total = count[checker.CONTRADICTED] + count[checker.NOT_FOUND], count[checker.UNCHECKED], len(claims)
@@ -239,40 +260,118 @@ def results(text, claims):
     cards = ''
     for i, c in sorted(enumerate(claims), key=lambda x: ORDER.index(x[1]['verdict'])):
         cards += ('<div class="card claim" id="claim-%d"><div class="row" style="margin:0">%s<h3>%s</h3></div><p>%s</p>'
-                  '<p><a href="%s" target="_blank" rel="noopener noreferrer">Source: %s</a></p></div>') % (
-            i, tag(c['verdict']), escape(c['title']), escape(c['reason']), escape(c['url']), escape(urlsplit(c['url']).hostname))
+                  '<p><a href="%s" target="_blank" rel="noopener noreferrer">Source: %s</a></p>%s</div>') % (
+            i, tag(c['verdict']), escape(c['title']), escape(c['reason']), escape(c['url']), escape(urlsplit(c['url']).hostname),
+            rating_buttons(c) if 'id' in c else '')
     return '''<h2 id="results">Summary</h2><div class="card"><div class="big">%s</div><div class="row">%s</div>
 <p class="soft">Only highlighted parts were checked. Everything else in the text is unverified.</p></div>
 <h2>Your text, marked up</h2><div class="card marked">%s</div>%s''' % (
         headline, ''.join(tag(v, '%d ' % count[v]) for v in ORDER) if total else '', marked_text(text, claims),
-        '<h2>Each claim</h2>' + cards if total else '')
+        '<h2 id="each">Each claim</h2>' + cards if total else '')
 
 
-def checker_page(text='', claims=None, message=''):
+def checker_page(text='', claims=None, message='', save=True):
     buttons = ''.join('<button name="example" value="%d">%s</button>' % (i, escape(name)) for i, (name, _) in enumerate(EXAMPLES))
     return page('Did the AI make that up?', '/checker', '''
 <h1>Did the AI make that up?</h1>
 <p>Paste security text written by an AI chatbot. This page finds the CVE IDs and package names in it and checks each one against the official source.</p>
-<p class="soft"><strong>Privacy:</strong> your text stays on this computer. Only the CVE IDs and package names found in it are sent, to the CVE Program,
+<p class="soft"><strong>Privacy:</strong> your text stays on this computer. If you save it, it goes into a database file here, and you can delete it any time. Only the CVE IDs and package names found in it are sent, to the CVE Program,
 NVD, PyPI and npm. If the text names a private package, that name is sent too.</p>
 <form method="post" action="/checker#results"><label for="text">Text to check</label>
 <textarea id="text" name="text" maxlength="%d" spellcheck="false" placeholder="Paste a vulnerability summary, security advice, or code with install commands">
 %s</textarea>
-<div class="row"><button class="go">Check text</button><span class="soft" role="status">%s</span></div></form>
-<form method="post" action="/checker#results" class="row"><span class="soft">Try made-up test text:</span>%s</form>
+<div class="row"><button class="go">Check text</button><label class="save"><input type="checkbox" name="save" value="yes"%s> Save this check</label></div>
+<p class="soft" role="status">%s</p>
+<div class="row"><span class="soft">Try made-up test text:</span>%s</div></form>
 %s
 <h2>Why fake package names are dangerous</h2>
 <p>AI chatbots sometimes invent package names. Attackers can register those names with harmful code inside and wait for people to install them.
 This is called <strong>slopsquatting</strong>. So “not found” means don’t install it, and “found” only means the name exists. It does
 <strong>not</strong> mean the package is safe: check its author, age and source code first.</p>
-''' % (MAX_TEXT, escape(text), escape(message) or 'Usually a few seconds. Up to a minute if many scores need checking.', buttons,
+''' % (MAX_TEXT, escape(text), ' checked' if save else '', escape(message) or 'Usually a few seconds. Up to a minute if many scores need checking.', buttons,
        results(text, claims) if claims is not None else ''))
+
+
+# ------------------------------------------------------ history and stats pages
+
+def when(created):
+    return datetime.fromisoformat(created).astimezone().strftime('%d %b %Y, %H:%M').lstrip('0')
+
+
+def button(action, label, name='', value='', kind=''):
+    return '<form method="post" action="%s"><button%s%s>%s</button></form>' % (
+        action, ' name="%s" value="%s"' % (name, value) if name else '', ' class="%s"' % kind if kind else '', label)
+
+
+def history_page(rows, total, search, number_):
+    items = ''
+    for r in rows:
+        tags = ''.join(tag(v, '%d ' % r['verdicts'][v]) for v in ORDER if v in r['verdicts']) or '<span class="soft">No claims found</span>'
+        items += '<div class="card"><h3><a href="/history/%d">%s</a></h3><p class="soft tight">%s</p><div class="row tight">%s</div></div>' % (
+            r['id'], escape(r['title']), when(r['created']), tags)
+    if not rows:
+        items = '<p>%s</p>' % ('No saved checks match that search.' if search else 'Nothing saved yet. <a href="/checker">Check some text</a> first.')
+    links = ''
+    for to, label, show in ((number_ - 1, 'Newer', number_ > 1), (number_ + 1, 'Older', number_ * PAGE_SIZE < total)):
+        if show:
+            links += '<a href="/history?%s">%s</a>' % (escape(urlencode({'q': search, 'page': to})), label)
+    return page('Saved checks', '/history', '''<h1>Saved checks</h1>
+<p class="soft">Kept in a database file on this computer. Nothing here is uploaded.</p>
+<form action="/history" class="row"><input type="search" name="q" value="%s" aria-label="Search saved checks" placeholder="Search your saved texts"><button>Search</button></form>
+<p class="soft">%d saved check%s%s</p>%s<div class="row">%s</div>%s''' % (
+        escape(search), total, '' if total == 1 else 's', ' matching “%s”' % escape(search) if search else '', items, links,
+        '<details><summary>Delete all saved checks</summary><p>This removes every saved check for good.</p>%s</details>' % button(
+            '/history/delete-all', 'Yes, delete them all', kind='danger') if total and not search else ''))
+
+
+def saved_page(saved):
+    return page(saved['title'], '/history', '<h1>%s</h1><p class="soft">Saved %s</p>%s<h2>Remove</h2>%s' % (
+        escape(saved['title']), when(saved['created']), results(saved['text'], saved['claims']),
+        button('/history/%d/delete' % saved['id'], 'Delete this check', kind='danger')))
+
+
+def bar_rows(counts):
+    most = max(counts.values(), default=0) or 1
+    return ''.join('<tr><td>%s</td><td class="bar"><span style="width:%.1f%%"></span></td><td class="n">%d</td></tr>' % (
+        tag(v), 100 * counts.get(v, 0) / most, counts.get(v, 0)) for v in ORDER)
+
+
+def stats_page(s):
+    right, wrong = s['ratings'].get('right', 0), s['ratings'].get('wrong', 0)
+    if right + wrong:
+        rated = '<p>You rated <strong>%d</strong> result%s. You agreed with the checker on <strong>%d</strong> (%.0f%%).</p>' % (
+            right + wrong, '' if right + wrong == 1 else 's', right, 100 * right / (right + wrong))
+    else:
+        rated = '<p class="soft">Open a saved check and press “Right” or “Wrong” on a claim. Your ratings are added up here.</p>'
+    missing = ''.join('<tr><td>%s</td><td class="n">%d</td></tr>' % (escape(m['title']), m['texts']) for m in s['not_found'])
+    runs = ''.join('<tr><td>%s</td><td class="n">%s</td><td class="n">%.0f%%</td><td class="n">%.0f%%</td></tr>' % (
+        when(r['created']), number(r['points']), 100 * r['fakes_trusted'], 100 * r['reals_flagged']) for r in s['training_runs'])
+    return page('Stats', '/stats', '''<h1>Stats</h1><p class="soft">Added up from the database of <a href="/history">saved checks</a>.</p>
+<div class="tiles"><div class="card"><div class="tile">%d</div>saved checks</div><div class="card"><div class="tile">%d</div>claims found</div></div>
+<h2>Results of all claims</h2><div class="card scroll"><table>%s</table></div>
+<h2>How often you agreed</h2>%s
+<h2>Not found most often</h2>%s
+<h2>Agent training runs</h2>%s''' % (
+        s['checks'], s['claims'], bar_rows(s['verdicts']), rated,
+        '<div class="card scroll"><table><tr><th>Claim</th><th class="n">Texts</th></tr>%s</table></div>' % missing if missing else '<p class="soft">None yet.</p>',
+        '<div class="card scroll"><table><tr><th>When</th><th class="n">Points per round</th><th class="n">Fakes trusted</th><th class="n">Real ones flagged</th></tr>%s</table></div>' % runs
+        if runs else '<p class="soft">None yet. <a href="/">Train the agent</a> to add one.</p>'))
 
 
 # ---------------------------------------------------------------------- server
 
+def clean(text):
+    """One kind of line ending, a length limit, and no characters that can't be stored."""
+    return text.replace('\r\n', '\n').replace('\r', '\n')[:MAX_TEXT].encode('utf-8', 'replace').decode('utf-8')
+
+
+def small_number(text):
+    """A positive whole number the database can hold, or None."""
+    return int(text) if re.fullmatch('[0-9]{1,15}', text) and int(text) else None
+
+
 class Handler(BaseHTTPRequestHandler):
-    lab = None
+    lab = db = None
 
     def allowed(self):
         """Only accept requests made to this computer, from this page."""
@@ -284,10 +383,10 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(page('Not allowed', '', '<h1>Request not allowed</h1>'), 403)
         return False
 
-    def reply(self, html, status=200):
-        data = html.encode('utf-8', 'replace')
+    def reply(self, content, status=200, kind='text/html'):
+        data = content.encode('utf-8', 'replace')
         self.send_response(status)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Type', kind + '; charset=utf-8')
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         # No scripts at all may run on these pages, and they may not load anything from elsewhere.
@@ -304,26 +403,76 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
 
-    def do_GET(self):
+    def reply_json(self, data, status=200):
+        self.reply(json.dumps(data, ensure_ascii=False, indent=1), status, 'application/json')
+
+    def missing(self):
+        if self.path.startswith('/api/'):
+            return self.reply_json({'error': 'not found'}, 404)
+        self.reply(page('Not found', '', '<h1>Page not found</h1>'), 404)
+
+    def handle_safely(self, work):
+        """Run one request. A database problem gives a clear message instead of a crash."""
         if not self.allowed():
             return
-        path = urlsplit(self.path).path
+        try:
+            work()
+        except sqlite3.Error as e:
+            message = 'The database could not be used (%s).' % e
+            if self.path.startswith('/api/'):
+                return self.reply_json({'error': message}, 500)
+            self.reply(page('Database problem', '', '<h1>Database problem</h1><p>%s</p>' % escape(message)), 500)
+
+    def do_GET(self):
+        self.handle_safely(self.get)
+
+    def do_POST(self):
+        self.handle_safely(self.post)
+
+    def do_DELETE(self):
+        self.handle_safely(self.delete)
+
+    def get(self):
+        address = urlsplit(self.path)
+        path, query = address.path, parse_qs(address.query)
+        search, number_ = clean(query.get('q', [''])[0]).strip()[:200], small_number(query.get('page', ['1'])[0]) or 1
+        number_ = min(number_, 10 ** 9)
+        saved = re.fullmatch(r'(/api/checks|/history)/([0-9]{1,15})', path)
         if path == '/':
             self.reply(agent_page(self.lab))
         elif path == '/checker':
             self.reply(checker_page())
+        elif path == '/history':
+            self.reply(history_page(*self.db.list_checks(search, number_), search, number_))
+        elif path == '/stats':
+            self.reply(stats_page(self.db.stats()))
+        elif path == '/api/checks':
+            rows, total = self.db.list_checks(search, number_)
+            self.reply_json({'total': total, 'page': number_, 'checks': rows})
+        elif path == '/api/stats':
+            self.reply_json(self.db.stats())
+        elif saved:
+            check = self.db.get_check(int(saved[2]))
+            if not check:
+                self.missing()
+            elif saved[1] == '/history':
+                self.reply(saved_page(check))
+            else:
+                self.reply_json(check)
         else:
-            self.reply(page('Not found', '', '<h1>Page not found</h1>'), 404)
+            self.missing()
 
-    def do_POST(self):
-        if not self.allowed():
-            return
+    def post(self):
         size = self.headers.get('Content-Length') or ''
-        if not size.isdigit() or int(size) > MAX_TEXT * 12:   # one character can take up to 12 bytes in a form
+        if not re.fullmatch('[0-9]{1,9}', size) or int(size) > MAX_TEXT * 12:   # one character can take up to 12 bytes in a form
             self.close_connection = True
             return self.reply(page('Too long', '', '<h1>That text is too long</h1>'), 413)
-        form = parse_qs(self.rfile.read(int(size)).decode('utf-8', 'replace'), keep_blank_values=True)
+        body = self.rfile.read(int(size)).decode('utf-8', 'replace')
         path = urlsplit(self.path).path
+        if path == '/api/checks':
+            return self.api_check(body)
+        form = parse_qs(body, keep_blank_values=True)
+        rate, remove = re.fullmatch('/claims/([0-9]{1,15})/rate', path), re.fullmatch('/history/([0-9]{1,15})/delete', path)
         if path == '/train':
             self.lab.start_training()
             self.redirect('/')
@@ -332,15 +481,50 @@ class Handler(BaseHTTPRequestHandler):
                 self.lab.hand = rl.deal(self.lab.test_pools, random)
             self.redirect('/#round')
         elif path == '/checker':
-            text = form.get('text', [''])[0].replace('\r\n', '\n').replace('\r', '\n')[:MAX_TEXT]
-            example = form.get('example', [''])[0]
-            if example in [str(i) for i in range(len(EXAMPLES))]:
-                text = EXAMPLES[int(example)][1]
-            if not text.strip():
-                return self.reply(checker_page(message='Paste some text first.'))
-            self.reply(checker_page(text, checker.check(text), 'Done.'))
+            self.check_form(form)
+        elif rate:
+            check_id = self.db.rate_claim(int(rate[1]), form.get('rating', [''])[0])
+            self.redirect('/history/%d#each' % check_id) if check_id else self.missing()
+        elif path == '/history/delete-all':
+            self.db.delete_all_checks()
+            self.redirect('/history')
+        elif remove:
+            self.redirect('/history') if self.db.delete_check(int(remove[1])) else self.missing()
         else:
-            self.reply(page('Not found', '', '<h1>Page not found</h1>'), 404)
+            self.missing()
+
+    def delete(self):
+        found = re.fullmatch('/api/checks/([0-9]{1,15})', urlsplit(self.path).path)
+        if found and self.db.delete_check(int(found[1])):
+            self.reply_json({'deleted': int(found[1])})
+        else:
+            self.missing()
+
+    def check_form(self, form):
+        text, save = clean(form.get('text', [''])[0]), 'save' in form
+        example = form.get('example', [''])[0]
+        if example in [str(i) for i in range(len(EXAMPLES))]:
+            text = EXAMPLES[int(example)][1]
+        if not text.strip():
+            return self.reply(checker_page(message='Paste some text first.', save=save))
+        claims, message = checker.check(text), 'Done. Not saved.'
+        if save:
+            try:
+                return self.redirect('/history/%d#results' % self.db.save_check(text, claims))
+            except sqlite3.Error as e:   # still show the results
+                message = 'Done, but it could not be saved (%s).' % e
+        self.reply(checker_page(text, claims, message, save))
+
+    def api_check(self, body):
+        """POST /api/checks with {"text": "..."}: check the text, save it, and return the result."""
+        try:
+            text = json.loads(body)['text']
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return self.reply_json({'error': 'send JSON like {"text": "words to check"}'}, 400)
+        text = clean(text)
+        self.reply_json(self.db.get_check(self.db.save_check(text, checker.check(text))), 201)
 
     def log_message(self, *args):
         pass   # keep the terminal quiet, and never log pasted text
@@ -350,12 +534,17 @@ def main():
     parser = argparse.ArgumentParser(description='AI hallucination project')
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--no-browser', action='store_true', help='do not open the page automatically')
+    parser.add_argument('--db', default=DEFAULT_FILE, help='where to keep saved checks')
     options = parser.parse_args()
+    try:
+        Handler.db = Database(options.db)
+    except (OSError, sqlite3.Error) as e:
+        raise SystemExit('Could not open the database %s: %s' % (options.db, e))
     try:
         server = ThreadingHTTPServer(('127.0.0.1', options.port), Handler)
     except OSError:
         raise SystemExit('Port %d is already in use. Try: python3 app.py --port %d' % (options.port, options.port + 1))
-    Handler.lab = Lab()
+    Handler.lab = Lab(Handler.db)
     url = 'http://localhost:%d' % options.port
     print('Open %s in your browser. Press Control+C here to stop.' % url)
     if not options.no_browser:

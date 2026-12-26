@@ -4,10 +4,11 @@ A reinforcement learning project about AI hallucinations in security.
 
 AI chatbots can "hallucinate": state false things confidently. In security that is risky. A made-up package name is the clearest case. An attacker can register the invented name with harmful code inside and wait for people to install it. This is called **slopsquatting**.
 
-There are two parts:
+It is a full-stack app: web pages, a Python server with a JSON API, and a SQLite database. There are three parts:
 
 1. **Learning agent**: learns by trial and error which AI claims are worth checking when there isn't time to check them all.
 2. **Checker**: paste in AI-written text and it looks up every CVE ID and package name it finds. It uses fixed rules and no learning.
+3. **Saved checks and stats**: keeps your results in a database, so you can search them, rate them and see totals.
 
 It is written entirely in Python and uses only the standard library, so there is nothing to `pip install`.
 
@@ -85,7 +86,7 @@ Each claim gets one of four results, with a reason and a link:
 
 ### Privacy and safety
 
-- Your text stays on your computer. Only the CVE IDs and package names found in it are sent out. That includes the names of any private packages in the text.
+- Your text stays on your computer, including anything saved. Only the CVE IDs and package names found in it are sent out. That includes the names of any private packages in the text.
 - The app only accepts connections from your own computer, and refuses requests sent by other websites.
 - The pages contain no JavaScript, and the browser is told not to run any.
 - Pasted text and answers from the sources are shown as plain text. Nothing in them is run or installed.
@@ -122,9 +123,42 @@ To run the tests, use `python3 tests/test_checker.py`. It can take up to a minut
 - An import that is "not found" may be your own file, or part of a package with a different name.
 - It only covers public PyPI and npm packages, not other languages or private registries.
 
+## Part 3: saved checks and the database
+
+```
+Browser  <-->  app.py (server)  <-->  database.py (SQLite)
+                    |
+                    +-->  CVE Program, NVD, PyPI, npm
+```
+
+- **Saved checks**: every check is saved unless you untick "Save this check". You can search, open and delete them.
+- **Ratings**: on a saved check, mark each result "Right" or "Wrong".
+- **Stats**: totals for each result, how often you agreed with the checker, which names were not found most often, and past training runs.
+
+The database has three tables: `checks`, `claims` (each belongs to a check) and `training_runs`. It is one file, `data/history.db`, made the first time you run the app. It stays on your computer: `.gitignore` keeps it off GitHub. The text in it is not encrypted, so untick the box for anything private.
+
+### JSON API
+
+Other programs on your computer can use the app while it is running:
+
+| Request | What it does |
+|---|---|
+| `POST /api/checks` with `{"text": "..."}` | Check a text, save it, return the result |
+| `GET /api/checks?q=word&page=1` | List or search saved checks |
+| `GET /api/checks/1` | One saved check with its claims |
+| `DELETE /api/checks/1` | Delete a saved check |
+| `GET /api/stats` | The totals |
+
+```bash
+curl -X POST http://localhost:8000/api/checks -d '{"text": "pip install requests"}'
+```
+
+To test the database, server and API, run `python3 tests/test_app.py`. It works offline and doesn't touch your saved checks.
+
 ## Files
 
-- `app.py`: the pages, start here to run it
+- `app.py`: the pages, server and API, start here to run it
+- `database.py`: saves and reads everything in the database
 - `agent.py`: the game, the Q-learning agent and the other strategies
 - `train.py`: trains 10 agents and prints the results
 - `checker.py`: finds claims and looks them up
@@ -132,7 +166,7 @@ To run the tests, use `python3 tests/test_checker.py`. It can take up to a minut
 - `examples.py`: the example texts
 - `collect_data.py`: collects real claims and makes fake ones
 - `data/claims.json`: the claims (the fakes are false on purpose)
-- `tests/`: the checker's labeled cases and tests
+- `tests/`: tests for the checker (with labeled cases) and for the app
 
 ## Data sources and credit
 
